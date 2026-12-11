@@ -20,7 +20,9 @@ final class VoiceClient: ObservableObject {
   @Published private(set) var diagnostics = "No media"
 
   var speakingChannelIDs: Set<Int> = []
+  var ownUserId = 0
   private let rpc: RPCClient
+  private let playSound: @MainActor (SoundEffect) -> Void
   private var engine: NativeVoiceEngine?
   private var generation = UUID()
   private var subscriptions: [Int] = []
@@ -45,8 +47,12 @@ final class VoiceClient: ObservableObject {
   private var watchRequest = UUID()
 
   private var effectiveMicrophoneMuted: Bool { !canSpeak || micIntent || soundIntent }
+  private var playPeerCues: Bool { mediaReady && !joining && !soundIntent }
 
-  init(rpc: RPCClient) { self.rpc = rpc }
+  init(rpc: RPCClient, playSound: @escaping @MainActor (SoundEffect) -> Void) {
+    self.rpc = rpc
+    self.playSound = playSound
+  }
 
   func join(channelId target: Int) async throws {
     guard !joining else { throw RipcordError.message("A voice join is already in progress") }
@@ -126,6 +132,7 @@ final class VoiceClient: ObservableObject {
       applySnapshot(snapshot, startedAt: snapshotVersion)
       status = "In voice"
       errorMessage = nil
+      playSound(.joinedVoice)
       startStats(native, token: token)
       for key in producers.keys where key.kind == "audio" {
         Task { await self.consume(key, token: token) }
@@ -146,8 +153,10 @@ final class VoiceClient: ObservableObject {
     -> UUID
   {
     let hadSession = channelId != nil
+    let shouldPlayCue = mediaReady && !joining && reason == "user_action"
     let token = await stopLocally(status: finalStatus)
     guard generation == token else { return token }
+    if shouldPlayCue { playSound(.leftVoice) }
     if hadSession {
       do {
         _ = try await rpc.call(
@@ -213,7 +222,9 @@ final class VoiceClient: ObservableObject {
     micIntent.toggle()
     let desired = effectiveMicrophoneMuted
     native.setMicrophone(muted: desired)
+    let changed = micMuted != desired
     micMuted = desired
+    if changed { playSound(desired ? .muted : .unmuted) }
     await publishState()
   }
 
@@ -227,7 +238,9 @@ final class VoiceClient: ObservableObject {
     micMuted = effectiveMicrophoneMuted
     await native.perform { native.setDeafened(desired) }
     guard generation == token, soundIntent == desired else { return }
+    let changed = soundMuted != desired
     soundMuted = desired
+    if changed { playSound(desired ? .deafened : .undeafened) }
     await publishState()
   }
 
@@ -356,9 +369,19 @@ final class VoiceClient: ObservableObject {
         await self.stopLocally(status: "Voice moved to another device")
       }
     case "voice.onJoin":
-      if let id = event["userId"].int { participants = Array(Set(participants + [id])).sorted() }
+      if let id = event["userId"].int, !participants.contains(id) {
+        participants = (participants + [id]).sorted()
+        if playPeerCues, id != ownUserId, event["reconnecting"].bool != true {
+          playSound(.joinedVoice)
+        }
+      }
     case "voice.onLeave":
-      if let id = event["userId"].int { participants.removeAll { $0 == id } }
+      if let id = event["userId"].int, participants.contains(id) {
+        participants.removeAll { $0 == id }
+        if playPeerCues, id != ownUserId, event["reconnecting"].bool != true {
+          playSound(.leftVoice)
+        }
+      }
     default:
       guard let userId = event["remoteId"].int, let kind = event["kind"].string,
         ["audio", "screen", "screen_audio"].contains(kind),
@@ -368,9 +391,14 @@ final class VoiceClient: ObservableObject {
       let key = MediaKey(userId: userId, kind: kind)
       producerEventVersion += 1
       if path == "voice.onNewProducer" {
+        let isFirstScreenShare = kind == "screen" && screenSharers.isEmpty
         producerVersions[key] = producerEventVersion
         producers[key] = producerId
         updateSharers()
+        if playPeerCues, isFirstScreenShare, userId != ownUserId, event["recoverable"].bool != true
+        {
+          playSound(.screenShareStarted)
+        }
         if kind == "audio" || watchIntent == userId {
           Task { await self.consume(key, token: token) }
         }

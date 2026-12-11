@@ -15,8 +15,8 @@ final class SessionFailureTests: XCTestCase {
     return try JSONDecoder().decode(JSONValue.self, from: data)
   }
 
-  private func session() -> Session {
-    let session = Session()
+  private func session(signInStore: SignInStore? = nil) -> Session {
+    let session = Session(signInStore: signInStore)
     session.serverAddress = "http://localhost:5193/failure"
     session.identity = "ios-simulator-poc"
     session.password = "local-poc-only"
@@ -236,11 +236,118 @@ final class SessionFailureTests: XCTestCase {
     XCTAssertEqual(session.voice.watchedUserId, sharer)
   }
 
+  func testSoundCuesTrackLiveChatAndVoiceChanges() async throws {
+    _ = try await control(["reset": .bool(true)])
+    setenv("RIPCORD_SYNTHETIC_AUDIO", "1", 1)
+    var sounds: [SoundEffect] = []
+    let client = Session(playSound: { sounds.append($0) })
+    let peer = Session(playSound: { _ in })
+    for (session, identity) in [(client, "ios-cue-listener"), (peer, "ios-cue-peer")] {
+      session.serverAddress = "http://localhost:5193/failure"
+      session.identity = identity
+      session.password = "local-poc-only"
+      await session.signIn()
+      XCTAssertTrue(session.connected, session.errorMessage ?? "")
+    }
+    addTeardownBlock {
+      await client.signOut()
+      await peer.signOut()
+    }
+
+    try await peer.voice.join(channelId: 3)
+    try await client.voice.join(channelId: 3)
+    XCTAssertEqual(sounds, [.joinedVoice], "The initial participant list is silent")
+    await peer.voice.leave()
+    for _ in 0..<100 where client.voice.participants.contains(peer.ownUserId) {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try await peer.voice.join(channelId: 3)
+    for _ in 0..<100 where !client.voice.participants.contains(peer.ownUserId) {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    await client.voice.toggleMicrophone()
+    await client.voice.toggleMicrophone()
+    await client.voice.toggleDeafen()
+    await client.voice.toggleMicrophone()
+    await client.voice.toggleMicrophone()
+    await client.voice.toggleDeafen()
+    await client.voice.leave()
+    XCTAssertEqual(
+      sounds,
+      [
+        .joinedVoice, .leftVoice, .joinedVoice, .muted, .unmuted, .deafened, .undeafened,
+        .leftVoice,
+      ])
+    sounds.removeAll()
+
+    let channel = try XCTUnwrap(client.channels.first { $0.type == "TEXT" })
+    await client.openChannel(channel)
+    await peer.openChannel(channel)
+    let outgoing = "Own message \(UUID().uuidString)"
+    let incoming = "Peer message \(UUID().uuidString)"
+    try await client.send(outgoing)
+    try await peer.send(incoming)
+    for _ in 0..<100 where !client.messages.contains(where: { $0.content.contains(incoming) }) {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertTrue(client.messages.contains { $0.content.contains(outgoing) })
+    XCTAssertEqual(sounds, [.message], "Only a live message from someone else sounds")
+  }
+
+  func testRelaunchRetriesSavedSignInAndKeepsTheRotatedSession() async throws {
+    _ = try await control(["reset": .bool(true)])
+    let store = SignInStore(account: UUID().uuidString)
+    defer { store.clear() }
+    let original = session(signInStore: store)
+    await original.signIn()
+    XCTAssertTrue(original.connected, original.errorMessage ?? "")
+    original.rpc.disconnect()
+
+    let relaunched = Session(signInStore: store)
+    XCTAssertEqual(relaunched.serverAddress, original.serverAddress)
+    XCTAssertEqual(relaunched.identity, original.identity)
+    XCTAssertTrue(relaunched.password.isEmpty)
+    XCTAssertTrue(relaunched.canRestoreSignIn)
+    _ = try await control(["fail": .array([.string("refresh")])])
+    await relaunched.signIn()
+    XCTAssertFalse(relaunched.authenticated)
+    XCTAssertTrue(relaunched.canRestoreSignIn)
+    XCTAssertTrue(Session(signInStore: store).canRestoreSignIn)
+
+    _ = try await control(["fail": .array([]), "hold": .array([.string("messages.onNew")])])
+    let retry = Task { await relaunched.signIn() }
+    try await waitFor("messages.onNew")
+    XCTAssertTrue(relaunched.channels.isEmpty, "Do not show channels before reconnect completes")
+    _ = try await control(["hold": .array([]), "release": .bool(true)])
+    await retry.value
+    XCTAssertTrue(relaunched.connected, relaunched.errorMessage ?? "")
+    relaunched.rpc.disconnect()
+
+    let secondRelaunch = Session(signInStore: store)
+    await secondRelaunch.signIn()
+    XCTAssertTrue(secondRelaunch.connected, "A second relaunch must use the rotated token")
+    let state = try await control()
+    XCTAssertEqual(state["paths"].array.filter { $0 == .string("login") }.count, 1)
+
+    let savedSignIn = try XCTUnwrap(store.load())
+    let url = try XCTUnwrap(URL(string: savedSignIn.serverAddress))
+    await AuthClient(serverURL: url).logout(refreshToken: savedSignIn.refreshToken)
+    await secondRelaunch.reconnect()
+    XCTAssertFalse(secondRelaunch.authenticated)
+    XCTAssertTrue(secondRelaunch.channels.isEmpty)
+    XCTAssertEqual(
+      secondRelaunch.errorMessage, "Your session has expired. Sign in again to connect.")
+    XCTAssertFalse(Session(signInStore: store).canRestoreSignIn)
+  }
+
   func testSignOutClearsLocalStateBeforeLogoutAndInvalidatesHistory() async throws {
     _ = try await control(["reset": .bool(true)])
-    let session = session()
+    let store = SignInStore(account: UUID().uuidString)
+    defer { store.clear() }
+    let session = session(signInStore: store)
     await session.signIn()
     XCTAssertTrue(session.connected)
+    XCTAssertTrue(Session(signInStore: store).canRestoreSignIn)
     _ = try await control(["hold": .array([.string("messages.get"), .string("logout")])])
     let channel = try XCTUnwrap(session.channels.first { $0.type == "TEXT" })
     let history = Task { await session.openChannel(channel) }
@@ -250,6 +357,7 @@ final class SessionFailureTests: XCTestCase {
     let logout = Task { await session.signOut() }
     try await waitFor("logout")
     XCTAssertFalse(session.connected, "Slow HTTP logout must not leave an active UI")
+    XCTAssertFalse(Session(signInStore: store).canRestoreSignIn)
     XCTAssertTrue(session.channels.isEmpty)
     XCTAssertNil(session.selectedChannel)
     XCTAssertFalse(session.loadingMessages)
@@ -324,6 +432,53 @@ final class SessionFailureTests: XCTestCase {
     XCTAssertFalse(session.connected)
     XCTAssertNotNil(session.errorMessage)
     await session.signOut()
+  }
+
+  func testForegroundProbeKeepsHealthySocketAndRestoresChatOnStaleSocket() async throws {
+    _ = try await control(["reset": .bool(true)])
+    let session = session()
+    addTeardownBlock { await session.signOut() }
+    await session.signIn()
+    let channel = try XCTUnwrap(session.channels.first { $0.type == "TEXT" })
+    await session.openChannel(channel)
+
+    session.setAppActive(true)
+    try await Task.sleep(for: .milliseconds(3_300))
+    let healthy = try await control()["paths"].array
+    XCTAssertEqual(healthy.filter { $0 == .string("PING") }.count, 1)
+    XCTAssertFalse(healthy.contains(.string("refresh")), "A live socket must not be replaced")
+
+    session.setAppActive(false)
+    _ = try await control(["fail": .array([.string("PING")])])
+    session.setAppActive(true)
+    for _ in 0..<100 {
+      let paths = try await control()["paths"].array
+      if paths.filter({ $0 == .string("messages.get") }).count == 2, !session.busy { break }
+      try await Task.sleep(for: .milliseconds(60))
+    }
+    let reconnected = try await control()["paths"].array
+    XCTAssertEqual(reconnected.filter { $0 == .string("refresh") }.count, 1)
+    XCTAssertEqual(reconnected.filter { $0 == .string("messages.get") }.count, 2)
+    XCTAssertEqual(session.selectedChannel?.id, channel.id)
+    XCTAssertTrue(session.connected)
+    XCTAssertNil(session.errorMessage)
+    try await session.send("Chat after stale socket \(UUID().uuidString)")
+  }
+
+  func testKickDoesNotStartAutomaticReconnect() async throws {
+    _ = try await control(["reset": .bool(true)])
+    let session = session()
+    addTeardownBlock { await session.signOut() }
+    await session.signIn()
+    session.setAppActive(true)
+    _ = try await control(["disconnect": .number(4000)])
+    for _ in 0..<100 where session.connected {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let paths = try await control()["paths"].array
+    XCTAssertEqual(session.errorMessage, "The server ended your session.")
+    XCTAssertFalse(session.connected)
+    XCTAssertFalse(paths.contains(.string("refresh")))
   }
 
   func testSuccessfulTwoFactorCanRetryServerJoinWithoutReusingCode() async throws {

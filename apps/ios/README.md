@@ -28,8 +28,9 @@ open apps/ios/Ripcord.xcodeproj
 ```
 
 Select the Ripcord scheme and an iPhone simulator, then Run. Signing is disabled
-for simulator development; a physical-device build needs your own signing setup.
-The generated Xcode project is ignored; the package resolution is retained.
+by default; use ad hoc signing as shown below to exercise the Keychain in the
+simulator. A physical-device build needs your own signing setup. The generated
+Xcode project is ignored; the package resolution is retained.
 
 ## SwiftUI components and appearance
 
@@ -77,8 +78,8 @@ xcrun swift-format format --in-place --recursive apps/ios/Ripcord apps/ios/Ripco
 The `iOS` GitHub Actions workflow runs on relevant pull requests and `main`
 changes, or manually. It uses `macos-26`, Xcode 26.6 and an iPhone 17 Pro / iOS
 26.5 simulator, lints Swift, generates the project, builds all app/test targets,
-and runs `MessageTests`, `RPCClientTests` and `RipcordThemeTests` without a backend
-or signing secrets.
+and runs `MessageTests`, `RPCClientTests`, `RipcordThemeTests` and
+`SoundEffectTests` without a backend or signing secrets.
 It uploads the unit-test result bundle. It does **not** run the live media,
 session-failure or UI suites; those still require the isolated services below.
 Because the workflow is path-filtered, do not require its check on every PR
@@ -149,8 +150,11 @@ xcodebuild test \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
   -derivedDataPath .amp/in/ios-build \
   -clonedSourcePackagesDirPath .amp/in/ios-packages \
-  -parallel-testing-enabled NO
+  -parallel-testing-enabled NO \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
 ```
+
+The simulator uses ad hoc signing here so the Keychain works without an Apple team.
 
 Unit tests cover tRPC wire payloads and safe HTML-to-text conversion. The live
 UI test signs in, exchanges messages with the browser peer, checks incoming
@@ -169,18 +173,22 @@ Captures document layout, not a VoiceOver or physical-device certification.
 `/failure` HTTP/WebSocket proxy delays or rejects selected replies from the real
 backend. These tests cover terminal sign-out during login/history/refresh,
 replacement refresh-token revocation, failed reconnect and retrying server join
-after successful authentication. Voice regressions measure decoded microphone
+after successful authentication. They also verify Keychain session restore across
+relaunches, retry after a temporary auth failure, and clearing on sign-out or
+refresh rejection. Voice regressions measure decoded microphone
 silence across Deafen, microphone toggles and rejoining; exercise listen-only
 audio/screen receiving; and inspect server membership after reconnect, terminal
 failure and takeover by another client. Two-factor responses/expiry are scripted at
 this boundary; this is not a test of real TOTP generation or backend validation.
 The failure UI flows exercise restartable 2FA, failed screen consume/resume,
 cancel/retry with late replies, current/stale/legacy transport-failure events,
-and actual remote audio becoming silent while a DTLS reply is held. They do not
-add automatic media recovery. The proxy/control code ships only as Tools, not in
-the app. Its `POST /failure/control` accepts `reset`, `hold`, `fail`, `release`,
-`twoFactor`, `expired`, `listenOnly` and `event` (`stale`, `current`, `producer`,
-`legacy`). `listenOnly` scripts private-channel grants in the join response;
+and actual remote audio becoming silent while a DTLS reply is held. They also
+exercise saved sign-in after terminating and relaunching the app, quiet reconnect
+after a background drop, and Retry after three failures.
+The proxy/control code ships only as Tools, not in the app. Its `POST /failure/control`
+accepts `reset`, `hold`, `fail`, `release`, `twoFactor`, `expired`, `listenOnly`,
+`disconnect` (drop the sockets or send a close code), and `event` (`stale`,
+`current`, `producer`, `legacy`). `listenOnly` scripts private-channel grants in the join response;
 combine it with rejecting `voice.produce` to catch unintended microphone use.
 
 The UI test explicitly sets `RIPCORD_SYNTHETIC_AUDIO=1`: in Debug simulator
@@ -241,8 +249,8 @@ Lock the phone and have another account join from desktop. The first manual
 join should send one alert; a reconnect and any subsequent join into the same
 occupied channel should send none. Try a second empty channel you didn’t
 select. Tap the alert and verify that Ripcord opens the channel without joining
-voice. After a cold launch, sign back in to the same server and account to
-continue to the channel.
+voice. After a cold launch, the channel opens once Ripcord restores the same
+server and account. If automatic sign-in is unavailable, sign in manually.
 
 Alerts expire after about a minute, and a channel can alert at most once per
 minute. Private-channel alerts omit names from the preview. Delivery depends on
@@ -253,13 +261,17 @@ previous account’s alerts and keeps its channel selections.
 
 ## Deliberate limits
 
-- One server; credentials/tokens stay in memory, not persisted to disk. The
-  server address and a random push installation ID are saved. The app supports
-  the existing login, 2FA and server-password flows. Invite-only registration
-  and mandatory password changes need the existing web app. Reconnect is
-  manual; rejoin voice explicitly afterward.
-  Reconnect clears any adopted old voice seat, and terminal media failure leaves
-  voice rather than retaining silent server membership.
+- Ripcord remembers one account on this device. For HTTPS (or loopback HTTP in
+  development), it stores the server, account and rotating refresh token in the
+  iOS Keychain and tries to sign in again on launch. Passwords and 2FA codes are
+  never saved. A protected server can still ask for its separate server password.
+  Invite-only registration and mandatory password changes need the existing web
+  app.
+- Ripcord checks its socket when the app becomes active. It retries a lost
+  server connection quietly while active and online, then offers Retry after
+  three failures. A successful reconnect restores chat, clears any adopted old
+  voice seat, and leaves voice rejoin up to you. A healthy connection stays open.
+  Terminal media failure leaves voice rather than retaining silent membership.
 - Channel lists, privacy flags and speaking permissions are connect-time snapshots.
   Reconnect after an administrator changes channels or permissions. Live permission
   updates and mid-call changes to microphone availability are not implemented;
@@ -271,6 +283,9 @@ previous account’s alerts and keeps its channel selections.
   very long manually loaded histories still need performance profiling.
 - One voice seat per account, matching the server. No webcam or phone screen
   broadcast, CallKit, or automatic transport repair.
+- While the app is active, it reuses the desktop sounds for voice joins and
+  leaves, microphone and deafen toggles, incoming messages, disconnects and the
+  first new screen share in the call. History and initial call state stay silent.
 - Default native codec capabilities are used honestly. A desktop H264 **High**
   share may not match the native decoder's Constrained High/Baseline profiles.
   VP8 success alone does not prove H264 or VP9 interoperability.

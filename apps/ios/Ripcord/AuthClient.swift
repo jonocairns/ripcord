@@ -10,6 +10,10 @@ enum LoginResult {
   case requires2FA(String)
 }
 
+enum RefreshError: Error {
+  case rejected
+}
+
 @MainActor
 final class AuthClient {
   private let serverURL: URL
@@ -82,6 +86,7 @@ final class AuthClient {
     }
     let value = try? JSONDecoder().decode(JSONValue.self, from: data)
     guard (200..<300).contains(http.statusCode) else {
+      if path == "refresh" && http.statusCode == 401 { throw RefreshError.rejected }
       let fields = value?["errors"].dictionary ?? [:]
       let validation = fields.keys.sorted().compactMap { field -> String? in
         guard let message = fields[field]?.string else { return nil }
