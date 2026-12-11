@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.8.0](https://github.com/jonocairns/ripcord/compare/v2.7.1...v2.8.0) (2026-12-11)
+
+
+### Features
+
+* add iOS voice activity alerts ([#447](https://github.com/jonocairns/ripcord/issues/447)) ([70e6402](https://github.com/jonocairns/ripcord/commit/70e6402f1ba1c488b143d63f9e46545eadb3a46c))
+* add native iOS proof of concept ([#440](https://github.com/jonocairns/ripcord/issues/440)) ([4ea8eab](https://github.com/jonocairns/ripcord/commit/4ea8eabc16181106440ced193eaae8a468e6e4a0))
+
 ## [2.7.1](https://github.com/jonocairns/ripcord/compare/v2.7.0...v2.7.1) (2026-11-22)
 
 
