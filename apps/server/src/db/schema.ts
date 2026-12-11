@@ -209,6 +209,21 @@ const refreshTokens = sqliteTable(
 	],
 );
 
+const voiceAlertDevices = sqliteTable(
+	'voice_alert_devices',
+	{
+		userId: integer('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		deviceId: text('device_id').notNull(),
+		deviceToken: text('device_token').unique(),
+		refreshSessionId: integer('refresh_session_id').references(() => refreshTokens.id, { onDelete: 'set null' }),
+		channelIds: text('channel_ids', { mode: 'json' }).$type<number[]>().notNull(),
+		registeredAt: integer('registered_at').notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.userId, t.deviceId] })],
+);
+
 const messages = sqliteTable(
 	'messages',
 	{
@@ -451,4 +466,5 @@ export {
 	settings,
 	userRoles,
 	users,
+	voiceAlertDevices,
 };

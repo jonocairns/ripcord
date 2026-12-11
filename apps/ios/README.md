@@ -11,8 +11,8 @@ can join to listen and watch without microphone capture or production; their
 microphone controls show “Listen only”. Public channels retain normal speaking
 access without requiring explicit per-channel grants.
 
-This is a development POC, not a production-ready mobile client. No existing
-server, desktop, or web behavior is changed.
+This is a development POC, not a production-ready mobile client. Voice alerts
+are off unless the server operator configures APNs.
 
 ## Build
 
@@ -212,12 +212,52 @@ checks also passed, alongside scoped Swift formatting/lint and Tools checks.
 Two-factor expiry/success and server-join rejection were exercised through the
 fault proxy, not a real TOTP-enabled account or password-protected server.
 
+## Direct APNs voice-alert spike
+
+This is for a server operated by the owner of the iOS build. On the Apple
+Developer account, enable **Push Notifications** for the explicit Ripcord App
+ID (`io.github.jonocairns.ripcord`) before signing. Create an APNs signing key
+for the app. The App Store Connect API key used for uploading builds cannot
+send push notifications.
+
+Set these environment variables on the Ripcord server and restart it. Mount the
+`.p8` as a restricted, read-only secret file outside the repository. Leave the
+variables unset to keep notifications disabled.
+
+| Variable | Value |
+| --- | --- |
+| `RIPCORD_APNS_TEAM_ID` | Apple Developer Team ID |
+| `RIPCORD_APNS_KEY_ID` | APNs signing key ID |
+| `RIPCORD_APNS_KEY_PATH` | Absolute path to the APNs `.p8` file on the server |
+| `RIPCORD_APNS_SANDBOX` | Set to `1` for a development-signed build; leave unset for TestFlight |
+
+The server needs outbound TLS over HTTP/2 to APNs on port 443. The signed
+TestFlight app must have the `production` `aps-environment` entitlement. Keep
+the key on the server; the app gets its device token from iOS.
+
+On a TestFlight iPhone, connect to the upgraded server and open the server menu
+→ **Voice alerts**. Select an empty channel and allow notifications in iOS.
+Lock the phone and have another account join from desktop. The first manual
+join should send one alert; a reconnect and any subsequent join into the same
+occupied channel should send none. Try a second empty channel you didn’t
+select. Tap the alert and verify that Ripcord opens the channel without joining
+voice. After a cold launch, sign back in to the same server and account to
+continue to the channel.
+
+Alerts expire after about a minute, and a channel can alert at most once per
+minute. Private-channel alerts omit names from the preview. Delivery depends on
+APNs and the iPhone’s notification settings. Opt-ins are for this device and
+server. If the phone hasn’t signed in or reconnected for 30 days, sign in again
+to resume alerts. Signing into another account on the same install pauses the
+previous account’s alerts and keeps its channel selections.
+
 ## Deliberate limits
 
-- One server; credentials/tokens stay in memory, not persisted to disk. Only the
-  server address is saved. Existing login, 2FA and server-password contracts are
-  supported. Invite-only registration and mandatory password changes need the
-  existing web app. Reconnect is manual; rejoin voice explicitly afterward.
+- One server; credentials/tokens stay in memory, not persisted to disk. The
+  server address and a random push installation ID are saved. The app supports
+  the existing login, 2FA and server-password flows. Invite-only registration
+  and mandatory password changes need the existing web app. Reconnect is
+  manual; rejoin voice explicitly afterward.
   Reconnect clears any adopted old voice seat, and terminal media failure leaves
   voice rather than retaining silent server membership.
 - Channel lists, privacy flags and speaking permissions are connect-time snapshots.
@@ -230,7 +270,7 @@ fault proxy, not a real TOTP-enabled account or password-protected server.
   of 40. Loaded rows are measured together to avoid lazy-height anchoring loops;
   very long manually loaded histories still need performance profiling.
 - One voice seat per account, matching the server. No webcam or phone screen
-  broadcast, CallKit, push notifications, or automatic transport repair.
+  broadcast, CallKit, or automatic transport repair.
 - Default native codec capabilities are used honestly. A desktop H264 **High**
   share may not match the native decoder's Constrained High/Baseline profiles.
   VP8 success alone does not prove H264 or VP9 interoperability.

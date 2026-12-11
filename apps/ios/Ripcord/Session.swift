@@ -25,6 +25,7 @@ final class Session: ObservableObject {
   @Published private(set) var connected = false
   @Published private(set) var busy = false
   @Published private(set) var serverName = "Ripcord"
+  private(set) var serverID: String?
   @Published private(set) var ownUserId = 0
   @Published private(set) var channels: [Channel] = []
   @Published private(set) var userNames: [Int: String] = [:]
@@ -35,6 +36,7 @@ final class Session: ObservableObject {
   @Published var errorMessage: String?
   @Published private var tokens: AuthTokens?
   var authenticated: Bool { tokens != nil }
+  var connectionID: UUID? { connected ? generation : nil }
   private var auth: AuthClient?
   private var generation = UUID()
   private var connectionTask: Task<Void, Never>?
@@ -195,6 +197,7 @@ final class Session: ObservableObject {
           "Change this account’s password in the web app before using this proof of concept.")
       }
       serverName = joined["serverName"].string ?? "Ripcord"
+      serverID = joined["serverId"].string
       ownUserId = joined["ownUserId"].int ?? 0
       channels = try joined["channels"].decode([Channel].self).sorted {
         $0.type == $1.type ? $0.position < $1.position : $0.type < $1.type
@@ -329,6 +332,27 @@ final class Session: ObservableObject {
       ]), mutation: true)
   }
 
+  func setVoiceAlerts(
+    deviceID: String, channelIDs: Set<Int>, deviceToken: String?, connectionID: UUID
+  ) async throws {
+    try checkCurrent(connectionID)
+    guard connected, let tokens else { throw RipcordError.message("Reconnect to save alerts.") }
+    let registration: JSONValue
+    if let deviceToken {
+      registration = .object([
+        "channelIds": .array(channelIDs.sorted().map { .number(Double($0)) }),
+        "deviceToken": .string(deviceToken),
+        "refreshToken": .string(tokens.refreshToken),
+      ])
+    } else {
+      registration = .null
+    }
+    _ = try await rpc.call(
+      "voiceAlerts.set", .object(["deviceId": .string(deviceID), "registration": registration]),
+      mutation: true)
+    try checkCurrent(connectionID)
+  }
+
   func signOut() async {
     let auth = auth
     let tokens = tokens
@@ -343,6 +367,7 @@ final class Session: ObservableObject {
     userNames = [:]
     ownUserId = 0
     serverName = "Ripcord"
+    serverID = nil
     await voice.stopLocally()
     // Explicit sign-out should release the seat rather than start disconnect grace.
     if shouldLeaveVoice, self.generation == generation {
