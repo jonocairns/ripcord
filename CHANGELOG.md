@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.1](https://github.com/jonocairns/ripcord/compare/v2.8.0...v2.8.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* restore iOS sign-in across relaunches ([#449](https://github.com/jonocairns/ripcord/issues/449)) ([ec6dc7a](https://github.com/jonocairns/ripcord/commit/ec6dc7a2f30d27a8421770ef3898a29ff5a165ee))
+
 ## [2.8.0](https://github.com/jonocairns/ripcord/compare/v2.7.1...v2.8.0) (2026-12-11)
 
 
