@@ -3,8 +3,10 @@ import SwiftUI
 struct ContentView: View {
   @ObservedObject var session: Session
   @ObservedObject var voice: VoiceClient
+  @ObservedObject var notifications: VoiceNotifications
   @State private var path: [Channel] = []
   @State private var showDiagnostics = false
+  @State private var showVoiceAlerts = false
   // These options outlive the sign-in/channel-list branch, just as they did before extraction.
   @State private var signInPresentation = SignInView.Presentation()
   @State private var channelListPresentation = ChannelListView.Presentation()
@@ -37,6 +39,8 @@ struct ContentView: View {
           }
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
+              Button("Voice alerts", systemImage: "bell") { showVoiceAlerts = true }
+                .accessibilityIdentifier("voiceAlertsAction")
               Button("Media diagnostics", systemImage: "waveform.path.ecg") {
                 showDiagnostics = true
               }
@@ -57,9 +61,17 @@ struct ContentView: View {
         }
       }
       .sheet(isPresented: $showDiagnostics) { DiagnosticsView(voice: session.voice) }
+      .sheet(isPresented: $showVoiceAlerts) {
+        VoiceAlertSettingsView(session: session, notifications: notifications)
+      }
     }
     .onChange(of: session.channels) { _, channels in
       path.removeAll { open in !channels.contains(where: { $0.id == open.id }) }
+    }
+    .task(id: session.connectionID) { await notifications.reload(session) }
+    .task(id: AlertRoute(destination: notifications.destination, connection: session.connectionID))
+    {
+      await openVoiceAlert()
     }
     .overlay(alignment: .top) {
       if let error = session.errorMessage, !session.channels.isEmpty {
@@ -80,6 +92,34 @@ struct ContentView: View {
 
   private func openVoice() {
     if let channel = session.channels.first(where: { $0.id == voice.channelId }) {
+      path = [channel]
+    }
+  }
+
+  private struct AlertRoute: Equatable {
+    let destination: VoiceNotifications.Destination?
+    let connection: UUID?
+  }
+
+  private func openVoiceAlert() async {
+    guard let destination = notifications.destination, let connection = session.connectionID else {
+      return
+    }
+    guard destination.serverID == session.serverID, destination.userID == session.ownUserId else {
+      notifications.destination = nil
+      return
+    }
+    let latest = try? await notifications.readSettings(session)
+    guard !Task.isCancelled, session.connectionID == connection,
+      notifications.destination == destination
+    else { return }
+    notifications.destination = nil
+    if latest?.eligibleChannelIds.contains(destination.channelID) == true,
+      let channel = session.channels.first(where: {
+        $0.type == "VOICE" && $0.id == destination.channelID
+      })
+    {
+      showVoiceAlerts = false
       path = [channel]
     }
   }

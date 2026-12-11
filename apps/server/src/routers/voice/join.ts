@@ -4,6 +4,7 @@ import { config } from '../../config';
 import { logger } from '../../logger';
 import { VoiceRuntime } from '../../runtimes/voice';
 import { type Context, protectedProcedure, rateLimitedProcedure } from '../../utils/trpc';
+import { queueVoiceAlerts } from '../../utils/voice-alerts';
 import { clearVoiceRestoreBlockAfterKick } from '../../utils/voice-kick-guard';
 import { publishVoiceSidebarEvent } from '../../utils/voice-sidebar-events';
 import { getVoiceJoinTarget, prepareVoiceJoinBootstrap, voiceJoinInputSchema } from './bootstrap';
@@ -119,6 +120,7 @@ const publishVoiceJoinPresence = (ctx: Context, event: TVoiceJoinPresenceEvent) 
 				state: event.state,
 				reconnecting: event.reconnecting,
 			});
+			if (!event.reconnecting) queueVoiceAlerts(event.channelId, ctx.user);
 	}
 };
 

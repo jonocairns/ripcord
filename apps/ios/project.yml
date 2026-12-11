@@ -22,6 +22,12 @@ targets:
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: Ripcord.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.jonocairns.ripcord
+        RIPCORD_APNS_ENVIRONMENT: development
+      configs:
+        Release:
+          RIPCORD_APNS_ENVIRONMENT: production
     dependencies:
       - package: Mediasoup
         product: Mediasoup

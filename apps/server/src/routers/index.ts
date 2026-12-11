@@ -12,6 +12,7 @@ import { rolesRouter } from './roles';
 import { telemetryRouter } from './telemetry';
 import { usersRouter } from './users';
 import { voiceRouter } from './voice';
+import { voiceAlertsRouter } from './voice-alerts';
 
 const appRouter = t.router({
 	others: othersRouter,
@@ -24,6 +25,7 @@ const appRouter = t.router({
 	invites: invitesRouter,
 	iptv: iptvRouter,
 	voice: voiceRouter,
+	voiceAlerts: voiceAlertsRouter,
 	telemetry: telemetryRouter,
 	categories: categoriesRouter,
 	plugins: pluginsRouter,
