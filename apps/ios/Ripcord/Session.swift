@@ -51,7 +51,7 @@ final class Session: ObservableObject {
       }
     #endif
     rpc.onDisconnect = { [weak self] error in
-      guard let self else { return }
+      guard let self, self.authenticated else { return }
       self.connected = false
       self.loadGeneration = UUID()
       self.loadingMessages = false
@@ -152,10 +152,14 @@ final class Session: ObservableObject {
   }
 
   func restartSignIn() {
+    resetSignIn()
+    rpc.disconnect()
+  }
+
+  private func resetSignIn() {
     generation = UUID()
     connectionTask?.cancel()
     connectionTask = nil
-    rpc.disconnect()
     connected = false
     busy = false
     tokens = nil
@@ -194,6 +198,9 @@ final class Session: ObservableObject {
       ownUserId = joined["ownUserId"].int ?? 0
       channels = try joined["channels"].decode([Channel].self).sorted {
         $0.type == $1.type ? $0.position < $1.position : $0.type < $1.type
+      }
+      if let selectedChannel, !channels.contains(where: { $0.id == selectedChannel.id }) {
+        selectChannel(nil)
       }
       voice.speakingChannelIDs = Set(
         joined["channels"].array.compactMap { channel in
@@ -261,6 +268,11 @@ final class Session: ObservableObject {
 
   func openChannel(_ channel: Channel) async {
     guard !Task.isCancelled, channels.contains(where: { $0.id == channel.id }) else { return }
+    selectChannel(channel)
+    if channel.type == "TEXT" { await loadHistory(older: false) }
+  }
+
+  private func selectChannel(_ channel: Channel?) {
     selectedChannel = channel
     messages = []
     liveMessages = [:]
@@ -268,7 +280,6 @@ final class Session: ObservableObject {
     nextCursor = .null
     loadGeneration = UUID()
     loadingMessages = false
-    if channel.type == "TEXT" { await loadHistory(older: false) }
   }
 
   func loadHistory(older: Bool) async {
@@ -321,27 +332,26 @@ final class Session: ObservableObject {
   func signOut() async {
     let auth = auth
     let tokens = tokens
-    restartSignIn()
+    let shouldLeaveVoice = connected && voice.channelId != nil
+    resetSignIn()
     let generation = generation
     busy = true
-    connected = false
-    rpc.disconnect()
     subscriptions = []
-    loadGeneration = UUID()
-    loadingMessages = false
-    nextCursor = .null
-    liveMessages = [:]
-    deletedMessages = []
     serverPassword = ""
     channels = []
-    selectedChannel = nil
-    messages = []
+    selectChannel(nil)
     userNames = [:]
     ownUserId = 0
     serverName = "Ripcord"
-    errorMessage = nil
     await voice.stopLocally()
-    if self.generation == generation { busy = false }
+    // Explicit sign-out should release the seat rather than start disconnect grace.
+    if shouldLeaveVoice, self.generation == generation {
+      _ = try? await rpc.call("voice.leave", mutation: true)
+    }
+    if self.generation == generation {
+      rpc.disconnect()
+      busy = false
+    }
     // Remote revocation is best effort and cannot keep local controls signed in.
     if let auth, let tokens { await auth.logout(refreshToken: tokens.refreshToken) }
   }

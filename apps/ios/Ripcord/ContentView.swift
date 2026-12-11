@@ -58,7 +58,9 @@ struct ContentView: View {
       }
       .sheet(isPresented: $showDiagnostics) { DiagnosticsView(voice: session.voice) }
     }
-    .onChange(of: session.channels.isEmpty) { _, empty in if empty { path = [] } }
+    .onChange(of: session.channels) { _, channels in
+      path.removeAll { open in !channels.contains(where: { $0.id == open.id }) }
+    }
     .overlay(alignment: .top) {
       if let error = session.errorMessage, !session.channels.isEmpty {
         VStack(alignment: .leading, spacing: 8) {

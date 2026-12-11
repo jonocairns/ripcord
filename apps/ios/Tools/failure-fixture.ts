@@ -9,6 +9,7 @@ export function installFailureFixture(server: ViteDevServer) {
 	let twoFactor = false;
 	let expired = false;
 	let listenOnly = false;
+	let hiddenChannelId: number | undefined;
 	let authenticated: unknown;
 	let refreshedToken: string | undefined;
 	let revokedReplacement = false;
@@ -33,6 +34,7 @@ export function installFailureFixture(server: ViteDevServer) {
 					twoFactor = false;
 					expired = false;
 					listenOnly = false;
+					hiddenChannelId = undefined;
 					authenticated = undefined;
 					refreshedToken = undefined;
 					revokedReplacement = false;
@@ -43,6 +45,7 @@ export function installFailureFixture(server: ViteDevServer) {
 				if (control.twoFactor !== undefined) twoFactor = control.twoFactor;
 				if (control.expired !== undefined) expired = control.expired;
 				if (control.listenOnly !== undefined) listenOnly = control.listenOnly;
+				if (typeof control.hiddenChannelId === 'number') hiddenChannelId = control.hiddenChannelId;
 				if (control.reset || control.release) {
 					for (const send of held.splice(0)) send();
 				}
@@ -144,6 +147,12 @@ export function installFailureFixture(server: ViteDevServer) {
 				if (path === 'voice.join' && frame.result?.data) {
 					state.producer = frame.result.data.producerTransportParams.id;
 					state.consumer = frame.result.data.consumerTransportParams.id;
+				}
+				if (hiddenChannelId !== undefined && path === 'others.joinServer' && frame.result?.data) {
+					frame.result.data.channels = frame.result.data.channels.filter(
+						(channel: { id: number }) => channel.id !== hiddenChannelId,
+					);
+					text = JSON.stringify(frame);
 				}
 				if (listenOnly && path === 'others.joinServer' && frame.result?.data) {
 					const permissions = frame.result.data.channelPermissions;

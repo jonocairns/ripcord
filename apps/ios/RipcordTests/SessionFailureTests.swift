@@ -262,6 +262,43 @@ final class SessionFailureTests: XCTestCase {
     XCTAssertNil(session.errorMessage, "Stale failures cannot overwrite signed-out state")
   }
 
+  func testSignOutWhileInVoiceRemovesServerMembership() async throws {
+    _ = try await control(["reset": .bool(true)])
+    setenv("RIPCORD_SYNTHETIC_AUDIO", "1", 1)
+    let session = session()
+    let observer = self.session()
+    addTeardownBlock { await observer.signOut() }
+    await session.signIn()
+    await observer.signIn()
+    let userId = session.ownUserId
+    try await session.voice.join(channelId: 3)
+    let before = try await voiceState(of: userId, observedBy: observer)
+    XCTAssertNotEqual(before, .null)
+    await session.signOut()
+    let after = try await voiceState(of: userId, observedBy: observer)
+    XCTAssertEqual(after, .null, "An explicit sign-out should not keep the reconnect seat")
+  }
+
+  func testReconnectClearsSelectionWhenChannelIsNoLongerVisible() async throws {
+    _ = try await control(["reset": .bool(true)])
+    let session = session()
+    addTeardownBlock {
+      await session.signOut()
+      _ = try await self.control(["reset": .bool(true)])
+    }
+    await session.signIn()
+    let channel = try XCTUnwrap(session.channels.first { $0.type == "TEXT" })
+    await session.openChannel(channel)
+    XCTAssertEqual(session.selectedChannel, channel)
+    _ = try await control(["hiddenChannelId": .number(Double(channel.id))])
+    await session.reconnect()
+    XCTAssertTrue(session.connected)
+    XCTAssertFalse(session.channels.isEmpty)
+    XCTAssertFalse(session.channels.contains { $0.id == channel.id })
+    XCTAssertNil(session.selectedChannel)
+    XCTAssertTrue(session.messages.isEmpty)
+  }
+
   func testSignOutInvalidatesDelayedAuthentication() async throws {
     _ = try await control(["reset": .bool(true), "hold": .array([.string("login")])])
     let session = session()
