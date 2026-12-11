@@ -35,9 +35,9 @@ enum RPCWireEvent: Equatable {
 
 @MainActor
 final class RPCClient {
-  var onDisconnect: (@MainActor (Error) -> Void)?
+  var onDisconnect: (@MainActor (URLSessionWebSocketTask.CloseCode) -> Void)?
 
-  private enum RequestKind { case connection, call, subscription, stop }
+  private enum RequestKind { case connection, call, subscription, stop, probe }
   private struct Pending {
     let kind: RequestKind
     let continuation: CheckedContinuation<JSONValue, Error>
@@ -51,7 +51,6 @@ final class RPCClient {
   private var nextID = 1
   private var pending: [Int: Pending] = [:]
   private var subscriptions: [Int: @MainActor (JSONValue) -> Void] = [:]
-  private let timeoutNanoseconds: UInt64 = 20_000_000_000
 
   init() {}
 
@@ -124,6 +123,18 @@ final class RPCClient {
       ]))
   }
 
+  func checkConnection() async {
+    // ID 0 is free after the initial connection frame. There is no ID on a tRPC PONG.
+    guard socket != nil, pending[0] == nil else { return }
+    let generation = self.generation
+    do {
+      _ = try await request(id: 0, kind: .probe, text: "PING", timeout: .seconds(3))
+    } catch {
+      guard self.generation == generation, !(error is CancellationError) else { return }
+      terminate(error, notify: true)
+    }
+  }
+
   func call(_ path: String, _ input: JSONValue? = nil, mutation: Bool = false) async throws
     -> JSONValue
   {
@@ -173,14 +184,19 @@ final class RPCClient {
   }
 
   private func request(id: Int, kind: RequestKind, message: JSONValue) async throws -> JSONValue {
+    try await request(id: id, kind: kind, text: message.jsonString())
+  }
+
+  private func request(id: Int, kind: RequestKind, text: String, timeout: Duration = .seconds(20))
+    async throws -> JSONValue
+  {
     try Task.checkCancellation()
     guard let socket else { throw RipcordError.message("Not connected") }
-    let text = try message.jsonString()
     let generation = self.generation
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        let timeout = Task { @MainActor [weak self, timeoutNanoseconds] in
-          do { try await Task.sleep(nanoseconds: timeoutNanoseconds) } catch { return }
+        let timeout = Task { @MainActor [weak self, timeout] in
+          do { try await Task.sleep(for: timeout) } catch { return }
           guard self?.generation == generation else { return }
           self?.cancelRequest(id, error: RipcordError.message("RPC request timed out"))
         }
@@ -232,7 +248,9 @@ final class RPCClient {
 
   private func receive(_ event: RPCWireEvent) {
     switch event {
-    case .ping, .pong: break
+    case .ping: break
+    case .pong:
+      if pending[0]?.kind == .probe { finish(0, .success(.null)) }
     case .reconnect:
       terminate(RipcordError.message("Server requested reconnection"), notify: true)
     case .data(let id, let value):
@@ -273,7 +291,7 @@ final class RPCClient {
   }
 
   private func terminate(_ error: Error, notify: Bool) {
-    let wasConnected = socket != nil
+    let closeCode = socket?.closeCode
     generation = UUID()
     reader?.cancel()
     reader = nil
@@ -281,6 +299,6 @@ final class RPCClient {
     socket = nil
     subscriptions.removeAll()
     for id in Array(pending.keys) { finish(id, .failure(error)) }
-    if notify && wasConnected { onDisconnect?(error) }
+    if notify, let closeCode { onDisconnect?(closeCode) }
   }
 }

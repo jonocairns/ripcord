@@ -14,6 +14,19 @@ struct SignInView: View {
     case server, identity, password, serverPassword, verification
   }
 
+  private var needsPassword: Bool { !session.authenticated && !session.canRestoreSignIn }
+
+  private var canSubmit: Bool {
+    !session.identity.isEmpty
+      && (!needsPassword || !session.password.isEmpty || session.challengeToken != nil)
+  }
+
+  private var buttonTitle: String {
+    if session.canRestoreSignIn { return session.busy ? "Restoring sign-in…" : "Retry sign-in" }
+    if session.authenticated { return session.busy ? "Joining server…" : "Retry server join" }
+    return session.challengeToken == nil ? "Connect" : "Verify and connect"
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 28) {
@@ -58,21 +71,23 @@ struct SignInView: View {
             .onSubmit { loginFocus = .password }
             .accessibilityIdentifier("identity")
           }
-          loginField("Password") {
-            SecureField(
-              "Password", text: $session.password,
-              prompt: Text("Password").foregroundColor(RipcordTheme.muted)
-            ).textContentType(.password)
-              .focused($loginFocus, equals: .password)
-              .submitLabel(presentation.needsServerPassword ? .next : .go)
-              .onSubmit {
-                if presentation.needsServerPassword {
-                  loginFocus = .serverPassword
-                } else {
-                  submitSignIn()
+          if needsPassword {
+            loginField("Password") {
+              SecureField(
+                "Password", text: $session.password,
+                prompt: Text("Password").foregroundColor(RipcordTheme.muted)
+              ).textContentType(.password)
+                .focused($loginFocus, equals: .password)
+                .submitLabel(presentation.needsServerPassword ? .next : .go)
+                .onSubmit {
+                  if presentation.needsServerPassword {
+                    loginFocus = .serverPassword
+                  } else {
+                    submitSignIn()
+                  }
                 }
-              }
-              .accessibilityIdentifier("password")
+                .accessibilityIdentifier("password")
+            }
           }
           DisclosureGroup(isExpanded: $presentation.needsServerPassword) {
             loginField("Server password") {
@@ -97,7 +112,7 @@ struct SignInView: View {
               .keyboardType(.numberPad).accessibilityIdentifier("verificationCode")
             }
           }
-          if session.challengeToken != nil || session.authenticated {
+          if !needsPassword || session.challengeToken != nil {
             Button("Start sign-in again") { session.restartSignIn() }
               .accessibilityIdentifier("restartSignIn")
           }
@@ -108,34 +123,19 @@ struct SignInView: View {
           Button(action: submitSignIn) {
             HStack {
               Spacer()
-              Text(
-                session.authenticated
-                  ? "Retry server join"
-                  : (session.challengeToken == nil ? "Connect" : "Verify and connect")
-              ).bold()
+              Text(buttonTitle).bold()
               Spacer()
               if session.busy { ProgressView() }
             }
             .frame(minHeight: 28)
           }
           .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle)
-          .foregroundStyle(
-            session.identity.isEmpty
-              || (session.password.isEmpty && session.challengeToken == nil
-                && !session.authenticated)
-              ? RipcordTheme.muted : RipcordTheme.onAccent
-          )
-          .disabled(
-            session.busy || session.identity.isEmpty
-              || (session.password.isEmpty && session.challengeToken == nil
-                && !session.authenticated)
-          )
+          .foregroundStyle(canSubmit && !session.busy ? RipcordTheme.onAccent : RipcordTheme.muted)
+          .disabled(session.busy || !canSubmit)
           .accessibilityIdentifier("connect")
         }
-        Text(
-          "Native iOS preview. Your credentials stay in memory and are cleared when you sign out."
-        )
-        .font(.caption).foregroundStyle(RipcordTheme.muted)
+        Text("Ripcord can remember your sign-in for HTTPS servers. It never saves passwords.")
+          .font(.caption).foregroundStyle(RipcordTheme.muted)
       }
       .padding(24).frame(maxWidth: 480)
       .frame(maxWidth: .infinity)
@@ -145,9 +145,7 @@ struct SignInView: View {
   }
 
   private func submitSignIn() {
-    guard !session.busy, !session.identity.isEmpty,
-      !session.password.isEmpty || session.challengeToken != nil || session.authenticated
-    else { return }
+    guard !session.busy, canSubmit else { return }
     loginFocus = nil
     Task { await session.signIn() }
   }

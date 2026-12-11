@@ -19,11 +19,14 @@ struct ContentView: View {
         } else {
           ChannelListView(
             session: session, voice: voice, presentation: $channelListPresentation,
-            onOpenVoice: openVoice)
+            onOpenVoice: openVoice
+          )
+          .safeAreaInset(edge: .top, spacing: 0) { connectionBanner }
         }
       }
       .navigationDestination(for: Channel.self) { channel in
         ChannelView(session: session, voice: voice, channel: channel, onOpenVoice: openVoice)
+          .safeAreaInset(edge: .top, spacing: 0) { connectionBanner }
       }
       .background(RipcordTheme.sidebar)
       .navigationTitle(session.channels.isEmpty ? "" : session.serverName)
@@ -73,20 +76,21 @@ struct ContentView: View {
     {
       await openVoiceAlert()
     }
-    .overlay(alignment: .top) {
-      if let error = session.errorMessage, !session.channels.isEmpty {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(error).font(.callout)
-          HStack {
-            Button("Dismiss") { session.errorMessage = nil }
-            Spacer()
-            if !session.connected {
-              Button("Reconnect") { Task { await session.reconnect() } }.disabled(session.busy)
-            }
+  }
+
+  @ViewBuilder private var connectionBanner: some View {
+    if let error = session.errorMessage, !session.channels.isEmpty, !session.recoveringConnection {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(error).font(.callout)
+        HStack {
+          Button("Dismiss") { session.errorMessage = nil }
+          Spacer()
+          if !session.connected {
+            Button("Retry") { Task { await session.reconnect() } }.disabled(session.busy)
           }
         }
-        .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding()
       }
+      .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding()
     }
   }
 

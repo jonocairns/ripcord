@@ -74,6 +74,7 @@ jobs:
             -only-testing:RipcordTests/MessageTests \
             -only-testing:RipcordTests/RPCClientTests \
             -only-testing:RipcordTests/RipcordThemeTests \
+            -only-testing:RipcordTests/SoundEffectTests \
             -parallel-testing-enabled NO \
             -resultBundlePath apps/ios/build/UnitTests.xcresult \
             CODE_SIGNING_ALLOWED=NO

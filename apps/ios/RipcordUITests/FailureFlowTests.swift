@@ -48,6 +48,47 @@ final class FailureFlowTests: XCTestCase {
   }
 
   @MainActor
+  func testForceCloseRestoresSignInUntilExplicitSignOut() async throws {
+    continueAfterFailure = false
+    _ = try await control(["reset": true])
+    let app = XCUIApplication()
+    // Use the normal launch path, where the app reads and writes the Keychain.
+    app.launchArguments = ["-serverAddress", "http://localhost:5193/failure"]
+    app.launch()
+    let identity = app.textFields["identity"]
+    XCTAssertTrue(identity.waitForExistence(timeout: 10))
+    identity.tap()
+    identity.typeText("ios-simulator-poc")
+    app.secureTextFields["password"].tap()
+    app.secureTextFields["password"].typeText("local-poc-only\n")
+    let chat = app.buttons["channel-1"]
+    XCTAssertTrue(chat.waitForExistence(timeout: 15))
+
+    _ = try await control(["hold": ["refresh"]])
+    app.terminate()
+    app.launch()
+    let restoring = app.buttons.matching(
+      NSPredicate(format: "identifier == 'connect' AND label CONTAINS 'Restoring sign-in'"))
+    XCTAssertTrue(restoring.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.secureTextFields["password"].exists)
+    capture("Restoring sign-in on launch", app)
+    _ = try await control(["hold": [], "release": true])
+    XCTAssertTrue(chat.waitForExistence(timeout: 15), "Relaunch should restore sign-in")
+    capture("Channels after force-close", app)
+    app.buttons["serverMenu"].tap()
+    XCTAssertTrue(app.buttons["voiceAlertsAction"].exists)
+    app.buttons["Sign out"].tap()
+    XCTAssertTrue(identity.waitForExistence(timeout: 10))
+
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(identity.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.secureTextFields["password"].exists)
+    XCTAssertFalse(chat.exists, "Explicit sign-out must clear saved sign-in")
+    capture("Sign-in after explicit sign-out", app)
+  }
+
+  @MainActor
   func testListenOnlyControlsRemainDisabledWhileWatchingAndChatting() async throws {
     _ = try await control(["reset": true, "listenOnly": true, "fail": ["voice.produce"]])
     let app = signIn()
@@ -192,6 +233,68 @@ final class FailureFlowTests: XCTestCase {
     watch.tap()
     XCTAssertTrue(app.otherElements["screenVideo"].waitForExistence(timeout: 15))
     app.buttons["leaveVoice"].tap()
+    app.terminate()
+    _ = try await control(["reset": true])
+  }
+
+  @MainActor
+  func testBackgroundDisconnectRecoversSilentlyAndVoiceRejoinIsManual() async throws {
+    _ = try await control(["reset": true])
+    let app = signIn()
+    join(app)
+    XCUIDevice.shared.press(.home)
+    _ = try await control(["disconnect": true])
+    try await Task.sleep(for: .milliseconds(600))
+    let background = try await control()
+    XCTAssertFalse((background["paths"] as? [String])?.contains("refresh") ?? true)
+    app.activate()
+
+    let canRejoin = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true AND enabled == true"),
+      object: app.buttons["joinVoice"])
+    await fulfillment(of: [canRejoin], timeout: 10)
+    XCTAssertFalse(app.buttons["leaveVoice"].exists)
+    XCTAssertFalse(app.buttons["Reconnect"].exists)
+    XCTAssertFalse(app.buttons["Retry"].exists)
+    XCTAssertFalse(app.secureTextFields["password"].exists)
+    let foreground = try await control()
+    XCTAssertEqual((foreground["paths"] as? [String])?.filter { $0 == "refresh" }.count, 1)
+    capture("Recovered connection with Join voice available", app)
+
+    app.buttons["joinVoice"].tap()
+    XCTAssertTrue(app.buttons["leaveVoice"].waitForExistence(timeout: 15))
+    app.terminate()
+    _ = try await control(["reset": true])
+  }
+
+  @MainActor
+  func testRetryAppearsAfterThreeFailedAttemptsAndRestoresChat() async throws {
+    _ = try await control(["reset": true])
+    let app = signIn()
+    XCTAssertTrue(app.buttons["channel-1"].waitForExistence(timeout: 15))
+    app.buttons["channel-1"].tap()
+    XCTAssertTrue(app.textFields["messageInput"].waitForExistence(timeout: 10))
+    _ = try await control(["fail": ["refresh"], "disconnect": true])
+    let retry = app.buttons["Retry"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 15))
+    let state = try await control()
+    let paths = try XCTUnwrap(state["paths"] as? [String])
+    XCTAssertEqual(paths.filter { $0 == "refresh" }.count, 3)
+    capture("Retry after three failed reconnect attempts", app)
+
+    _ = try await control(["fail": []])
+    retry.tap()
+    let input = app.textFields["messageInput"]
+    input.tap()
+    let message = "Chat after retry \(UUID().uuidString.prefix(8))"
+    input.typeText(message)
+    let send = app.buttons["sendMessage"]
+    let ready = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "enabled == true"), object: send)
+    await fulfillment(of: [ready], timeout: 10)
+    send.tap()
+    XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+    XCTAssertFalse(retry.exists)
     app.terminate()
     _ = try await control(["reset": true])
   }

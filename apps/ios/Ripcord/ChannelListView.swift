@@ -16,7 +16,7 @@ struct ChannelListView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        if !session.connected {
+        if !session.connected && !session.recoveringConnection {
           Label("Disconnected", systemImage: "wifi.slash").foregroundStyle(RipcordTheme.danger)
         }
         ForEach(["TEXT", "VOICE"], id: \.self) { type in

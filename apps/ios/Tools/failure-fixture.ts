@@ -49,6 +49,12 @@ export function installFailureFixture(server: ViteDevServer) {
 				if (control.reset || control.release) {
 					for (const send of held.splice(0)) send();
 				}
+				if (control.disconnect) {
+					for (const client of clients.keys()) {
+						if (typeof control.disconnect === 'number') client.close(control.disconnect);
+						else client.terminate();
+					}
+				}
 				if (control.event) {
 					for (const [client, state] of clients) {
 						if (state.subscription === undefined) continue;
@@ -80,6 +86,11 @@ export function installFailureFixture(server: ViteDevServer) {
 				return;
 			}
 			paths.push(path);
+			if (fail.has(path)) {
+				res.statusCode = 503;
+				res.end(JSON.stringify({ error: `Fixture rejected ${path}` }));
+				return;
+			}
 			let body = '';
 			for await (const chunk of req) body += chunk;
 			if (path === 'verify-2fa' && twoFactor) {
@@ -124,7 +135,10 @@ export function installFailureFixture(server: ViteDevServer) {
 			});
 			client.on('message', (data) => {
 				const text = data.toString();
-				if (text !== 'PONG') {
+				if (text === 'PING') {
+					paths.push(text);
+					if (fail.has(text)) return;
+				} else if (text !== 'PONG') {
 					const frame = JSON.parse(text);
 					const path = frame.params?.path;
 					if (path) {
@@ -142,7 +156,7 @@ export function installFailureFixture(server: ViteDevServer) {
 			});
 			upstream.on('message', (data) => {
 				let text = data.toString();
-				const frame = text === 'PING' ? {} : JSON.parse(text);
+				const frame = text === 'PING' || text === 'PONG' ? {} : JSON.parse(text);
 				const path = requests.get(frame.id) || '';
 				if (path === 'voice.join' && frame.result?.data) {
 					state.producer = frame.result.data.producerTransportParams.id;
@@ -173,7 +187,10 @@ export function installFailureFixture(server: ViteDevServer) {
 				clients.delete(client);
 				upstream.close();
 			});
-			upstream.on('close', () => client.close());
+			upstream.on('close', (code, reason) => {
+				if (code === 1006) client.terminate();
+				else client.close(code, reason);
+			});
 			upstream.on('error', () => client.close());
 		});
 	});
