@@ -264,7 +264,7 @@ const createWasmMicAudioProcessingPipeline = async ({
 			channelCount: 1,
 			channelCountMode: 'explicit',
 			outputChannelCount: [1],
-			processorOptions: { transportMode, hop: readyMessage.framesPerBlock48Khz },
+			processorOptions: { transportMode, hop: readyMessage.framesPerBlock48Khz, baseLatency: audioContext.baseLatency },
 		});
 		workletNode.port.postMessage(controlChannel.port2, [controlChannel.port2]);
 

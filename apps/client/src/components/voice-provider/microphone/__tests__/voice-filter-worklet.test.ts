@@ -7,7 +7,7 @@ const hop = 480;
 type Block = { frame: number; samples: Float32Array };
 
 // Drive the actual processor in 128-sample render quanta with a controllable worker clock.
-const createRender = () => {
+const createRender = (callbackFrames = 128) => {
 	const queue: Block[] = [];
 	const port = {
 		postMessage: (block: Block) => queue.push(block),
@@ -20,14 +20,17 @@ const createRender = () => {
 		},
 		registerProcessor: (_name: string, processor: unknown) => processor,
 	});
-	const processor = new Processor({ processorOptions: { hop, transportMode: 'message-port' } });
+	const processor = new Processor({
+		processorOptions: { hop, transportMode: 'message-port', baseLatency: callbackFrames / 48_000 },
+	});
 	processor.port.onmessage({ data: port });
 	let time = 0;
 	return (milliseconds: number, processingMs = 0) => {
 		const output = new Float32Array(milliseconds * 48);
 		let nextResult = processingMs * 48;
 		for (let i = 0; i < output.length; i += 128) {
-			while (i >= nextResult) {
+			// Deliver replies only on the first render quantum of each device callback.
+			while (i % callbackFrames < 128 && i >= nextResult) {
 				const block = queue.shift();
 				if (!block) break;
 				block.samples.fill(-0.5);
@@ -41,6 +44,22 @@ const createRender = () => {
 		return output;
 	};
 };
+
+it.each([
+	[1024, 1632], // Keep the original 34 ms delay on small buffers.
+	[2048, 2528],
+	[2100, 2656], // Chromium can render 17 quanta in one callback at this size.
+	[4096, 4576],
+])('filters every block with %i-frame callbacks and keeps fallback aligned', (frames, expectedStart) => {
+	const render = createRender(frames);
+	const filtered = render(2048);
+	const start = filtered.indexOf(-0.5);
+	expect(start).toBe(expectedStart);
+	expect(filtered.subarray(start).every((sample) => sample === -0.5)).toBe(true);
+	const stalled = render(200, Infinity);
+	const delay = start + 2400; // The model adds another 50 ms.
+	expect(stalled.at(-1)).toBeCloseTo((filtered.length + stalled.length - delay) / 48_000, 6);
+});
 
 it.each([40, 150])('covers a %i ms worker hitch with aligned mic audio, then resumes filtering', (duration) => {
 	const render = createRender();

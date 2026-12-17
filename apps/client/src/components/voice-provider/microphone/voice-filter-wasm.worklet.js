@@ -7,8 +7,10 @@ class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 		super();
 		this.hop = processorOptions.hop;
 		this.shared = processorOptions.transportMode === 'shared-array-buffer';
-		// Allow one block for capture and 24 ms for worker scheduling, as in Voice Lab.
-		this.wait = this.hop + Math.round(sampleRate * 0.024);
+		// A device callback can render many 128-frame quanta before the worker gets a turn.
+		// Set the delay once so neither filtered nor fallback audio skips or repeats samples.
+		const callbackFrames = Math.ceil(((processorOptions.baseLatency ?? 0) * sampleRate) / 128) * 128;
+		this.wait = this.hop + Math.max(Math.round(sampleRate * 0.024), callbackFrames);
 		// Keep the post-mute input on the same timeline as the model's output.
 		this.dry = new Float32Array(this.wait + MODEL_DELAY_HOPS * this.hop);
 		this.time = 0;
