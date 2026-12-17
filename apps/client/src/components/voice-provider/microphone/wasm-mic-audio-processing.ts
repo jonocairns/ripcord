@@ -10,7 +10,9 @@ const DIAGNOSTICS_LOG_INTERVAL_MS = 5_000;
 const STARTUP_TIMEOUT_MS = 10_000;
 
 const loadAsset = async (url: string) => {
-	const response = await fetch(url, { cache: 'force-cache' });
+	let response = await fetch(url, { cache: 'force-cache' });
+	// A proxy error can be cached under the same fingerprint as the real asset.
+	if (!response.ok) response = await fetch(url, { cache: 'reload' });
 	if (!response.ok) throw new Error(`Failed to load ${url}: ${response.status}`);
 	return response.blob();
 };

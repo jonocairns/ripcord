@@ -12,6 +12,8 @@ const shouldUploadSentrySourceMaps = Boolean(
 
 // https://vite.dev/config/
 export default defineConfig({
+	// The mic worker imports ONNX lazily. Late dependency discovery reloads the page mid-call.
+	optimizeDeps: { include: ['onnxruntime-web/wasm'] },
 	plugins: [
 		react(),
 		tailwindcss(),
