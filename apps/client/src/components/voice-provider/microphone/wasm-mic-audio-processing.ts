@@ -9,6 +9,23 @@ const DIAGNOSTICS_LOG_INTERVAL_MS = 5_000;
 // Leave time for unfiltered audio to start within voice recovery's 12 s deadline.
 const STARTUP_TIMEOUT_MS = 10_000;
 
+const loadAsset = async (url: string) => {
+	const response = await fetch(url, { cache: 'force-cache' });
+	if (!response.ok) throw new Error(`Failed to load ${url}: ${response.status}`);
+	return response.blob();
+};
+
+// The page owns these downloads so a timed-out mic start can't cancel them.
+// Blobs can be shared with new workers without detaching the original bytes.
+let filterAssets: Promise<[Blob, Blob]> | undefined;
+const loadFilterAssets = () => {
+	filterAssets ??= Promise.all([loadAsset(modelUrl), loadAsset(wasmUrl)]).catch((error) => {
+		filterAssets = undefined;
+		throw error;
+	});
+	return filterAssets;
+};
+
 type TWasmTransportMode = 'shared-array-buffer' | 'message-port';
 
 type TCreateWasmMicAudioProcessingPipelineInput = {
@@ -61,6 +78,19 @@ type TWorkerErrorMessage = {
 };
 
 type TWorkerMessage = TWorkerReadyMessage | TWorkerStatsMessage | TWorkerErrorMessage;
+
+const waitForWorker = (worker: Worker) =>
+	new Promise<TWorkerReadyMessage>((resolve, reject) => {
+		worker.onmessage = (event: MessageEvent<TWorkerMessage>) => {
+			const message = event.data;
+			if (message.type === 'ready') resolve(message);
+			if (message.type === 'error') reject(new Error(message.error));
+		};
+
+		worker.onerror = (event) => {
+			reject(new Error(event.message || 'Browser WASM voice filter worker crashed'));
+		};
+	});
 
 type TWasmDenoiseDiagSnapshot = {
 	sessionId: string;
@@ -186,16 +216,18 @@ const createWasmMicAudioProcessingPipeline = async ({
 	const sourceNode = audioContext.createMediaStreamSource(sourceStream);
 	const inputGainNode = audioContext.createGain();
 	const destinationNode = audioContext.createMediaStreamDestination();
-	const worker = new VoiceFilterWasmWorker();
-	const controlChannel = new MessageChannel();
 
+	let worker: Worker | undefined;
 	let workletNode: AudioWorkletNode | undefined;
 	const stopFilter = () => {
 		inputGainNode.disconnect();
 		workletNode?.disconnect();
 		workletNode = undefined;
-		worker.onmessage = null;
-		worker.terminate();
+		if (worker) {
+			worker.onmessage = null;
+			worker.terminate();
+			worker = undefined;
+		}
 		diagnostics.reset();
 	};
 	const destroy = async () => {
@@ -209,38 +241,23 @@ const createWasmMicAudioProcessingPipeline = async ({
 	const timeout = new Promise<never>((_, reject) => {
 		startupTimer = window.setTimeout(() => reject(new Error('Voice filter startup timed out')), STARTUP_TIMEOUT_MS);
 	});
-	const workerReady = new Promise<TWorkerReadyMessage>((resolve, reject) => {
-		worker.onmessage = (event: MessageEvent<TWorkerMessage>) => {
-			const message = event.data;
-			if (message.type === 'ready') resolve(message);
-			if (message.type === 'error') reject(new Error(message.error));
-		};
-
-		worker.onerror = (event) => {
-			reject(new Error(event.message || 'Browser WASM voice filter worker crashed'));
-		};
-	});
 
 	try {
-		worker.postMessage(
-			{
-				sessionId,
-				transportMode,
-				modelUrl: new URL(modelUrl, document.baseURI).href,
-				wasmUrl: new URL(wasmUrl, document.baseURI).href,
-				controlPort: controlChannel.port1,
-			},
-			[controlChannel.port1],
-		);
-
-		const [readyMessage] = await Promise.race([
+		const [[model, wasm]] = await Promise.race([
 			timeout,
 			Promise.all([
-				workerReady,
+				loadFilterAssets(),
 				audioContext.audioWorklet.addModule(voiceFilterWasmWorkletModuleUrl),
 				audioContext.resume(),
 			]),
 		]);
+		worker = new VoiceFilterWasmWorker();
+		const controlChannel = new MessageChannel();
+		const workerReady = waitForWorker(worker);
+		worker.postMessage({ sessionId, transportMode, model, wasm, controlPort: controlChannel.port1 }, [
+			controlChannel.port1,
+		]);
+		const readyMessage = await Promise.race([timeout, workerReady]);
 		workletNode = new AudioWorkletNode(audioContext, WORKLET_NAME, {
 			channelCount: 1,
 			channelCountMode: 'explicit',

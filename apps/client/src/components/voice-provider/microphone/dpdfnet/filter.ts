@@ -2,16 +2,9 @@ import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import initialState from './dpdfnet8_48khz_hr.json';
 import { DpdfnetSpectrum, HOP } from './spectrum';
 
-const loadAsset = async (url: string) => {
-	// Vite fingerprints both assets, so later calls can reuse the same bytes.
-	const response = await fetch(url, { cache: 'force-cache' });
-	if (!response.ok) throw new Error(`Failed to load ${url}: ${response.status}`);
-	return response.arrayBuffer();
-};
-
-const createDpdfnetFilter = async (modelUrl: string, wasmUrl: string) => {
+const createDpdfnetFilter = async (modelBlob: Blob, wasmBlob: Blob) => {
 	// Supply bytes directly so packaged Electron doesn't need streaming WASM over file://.
-	const [model, wasm] = await Promise.all([loadAsset(modelUrl), loadAsset(wasmUrl)]);
+	const [model, wasm] = await Promise.all([modelBlob.arrayBuffer(), wasmBlob.arrayBuffer()]);
 	env.wasm.numThreads = 1;
 	env.wasm.wasmBinary = wasm;
 	const session = await InferenceSession.create(model, { executionProviders: ['wasm'] });

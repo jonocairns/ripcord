@@ -1,5 +1,6 @@
 const WORKLET_NAME = 'sharkord-voice-filter-wasm-processor';
-const MAX_PENDING = 12;
+const MAX_PENDING = 100; // One second of 10 ms blocks.
+const MODEL_DELAY_HOPS = 5; // Four frames of lookahead plus one for overlap-add.
 
 class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 	constructor({ processorOptions }) {
@@ -8,6 +9,8 @@ class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 		this.shared = processorOptions.transportMode === 'shared-array-buffer';
 		// Allow one block for capture and 24 ms for worker scheduling, as in Voice Lab.
 		this.wait = this.hop + Math.round(sampleRate * 0.024);
+		// Keep the post-mute input on the same timeline as the model's output.
+		this.dry = new Float32Array(this.wait + MODEL_DELAY_HOPS * this.hop);
 		this.time = 0;
 		this.pending = 0;
 		this.results = new Map();
@@ -16,6 +19,7 @@ class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 		this.outputUnderruns = 0;
 		this.outputDrops = 0;
 		this.consecutiveMisses = 0;
+		this.backlog = 0;
 
 		this.port.onmessage = ({ data: port }) => {
 			this.controlPort = port;
@@ -44,7 +48,11 @@ class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 		const output = outputs[0][0];
 		for (let i = 0; i < output.length; i++) {
 			const t = this.time++;
-			this.input[t % this.hop] = input?.[i] ?? 0;
+			const index = t % this.dry.length;
+			const delayedInput = this.dry[index];
+			const sample = input?.[i] ?? 0;
+			this.dry[index] = sample;
+			this.input[t % this.hop] = sample;
 			if ((t + 1) % this.hop === 0) {
 				if (this.pending >= MAX_PENDING) throw new Error('Noise suppression worker stalled');
 				// The worker owns this block until it returns the filtered samples.
@@ -71,13 +79,21 @@ class VoiceFilterWasmProcessor extends AudioWorkletProcessor {
 				this.results.delete(position);
 				if (this.current) {
 					this.consecutiveMisses = 0;
+					this.backlog = 0;
 				} else {
 					this.outputUnderruns++;
-					if (++this.consecutiveMisses >= MAX_PENDING) throw new Error('Noise suppression cannot keep up');
+					this.consecutiveMisses++;
+					// After a second of misses, keep filtering only if the queue is
+					// draining from its initial peak, then check progress each second.
+					if (this.consecutiveMisses < MAX_PENDING) {
+						this.backlog = Math.max(this.backlog, this.pending);
+					} else if (this.consecutiveMisses % MAX_PENDING === 0) {
+						if (this.pending >= this.backlog) throw new Error('Noise suppression cannot keep up');
+						this.backlog = this.pending;
+					}
 				}
 			}
-			// Never splice raw audio into a delayed stream or replay a late word.
-			output[i] = this.current?.[position % this.hop] ?? 0;
+			output[i] = this.current?.[position % this.hop] ?? delayedInput;
 		}
 		return true;
 	}

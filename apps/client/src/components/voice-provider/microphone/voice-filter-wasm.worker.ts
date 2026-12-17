@@ -8,8 +8,8 @@ declare const self: DedicatedWorkerGlobalScope;
 type TInit = {
 	sessionId: string;
 	transportMode: 'shared-array-buffer' | 'message-port';
-	modelUrl: string;
-	wasmUrl: string;
+	model: Blob;
+	wasm: Blob;
 	controlPort: MessagePort;
 };
 
@@ -27,8 +27,8 @@ const fail = (error: unknown) => {
 	self.close();
 };
 
-const initialize = async ({ sessionId, transportMode, modelUrl, wasmUrl, controlPort }: TInit) => {
-	const filter = await createDpdfnetFilter(modelUrl, wasmUrl);
+const initialize = async ({ sessionId, transportMode, model, wasm, controlPort }: TInit) => {
+	const filter = await createDpdfnetFilter(model, wasm);
 	let processedBlocks = 0;
 	let totalProcessTimeMs = 0;
 	let maxProcessTimeMs = 0;
