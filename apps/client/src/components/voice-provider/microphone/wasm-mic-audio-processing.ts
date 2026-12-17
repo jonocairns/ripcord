@@ -1,13 +1,13 @@
+import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url&no-inline';
 import { logDebug } from '@/helpers/browser-logger';
+import modelUrl from './dpdfnet/dpdfnet8_48khz_hr.onnx?url&no-inline';
 import VoiceFilterWasmWorker from './voice-filter-wasm.worker.ts?worker';
 import voiceFilterWasmWorkletModuleUrl from './voice-filter-wasm.worklet.js?url&no-inline';
 
 const WORKLET_NAME = 'sharkord-voice-filter-wasm-processor';
-const DTLN_BLOCK_SIZE_48_KHZ = 1_536;
 const DIAGNOSTICS_LOG_INTERVAL_MS = 5_000;
-const SHARED_RING_CAPACITY_FRAMES = 24_576;
-const DTLN_MODULE_PATH = 'voice-filter/dtln-emscripten.mjs';
-const DTLN_WASM_PATH = 'voice-filter/dtln_rs.wasm';
+// Leave time for unfiltered audio to start within voice recovery's 12 s deadline.
+const STARTUP_TIMEOUT_MS = 10_000;
 
 type TWasmTransportMode = 'shared-array-buffer' | 'message-port';
 
@@ -113,15 +113,6 @@ const createSessionId = (): string => {
 	return `browser-wasm-${Date.now()}`;
 };
 
-const createSharedRingBuffers = () => {
-	return {
-		inputDataBuffer: new SharedArrayBuffer(Float32Array.BYTES_PER_ELEMENT * SHARED_RING_CAPACITY_FRAMES),
-		inputStateBuffer: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4),
-		outputDataBuffer: new SharedArrayBuffer(Float32Array.BYTES_PER_ELEMENT * SHARED_RING_CAPACITY_FRAMES),
-		outputStateBuffer: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4),
-	};
-};
-
 const supportsSharedArrayBufferTransport = () => {
 	if (typeof window === 'undefined') {
 		return false;
@@ -130,17 +121,6 @@ const supportsSharedArrayBufferTransport = () => {
 	return (
 		window.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined'
 	);
-};
-
-const resolveVoiceFilterAssetUrl = (assetPath: string): string => {
-	const normalizedAssetPath = assetPath.startsWith('/') ? assetPath.slice(1) : assetPath;
-
-	if (typeof window === 'undefined') {
-		return `/${normalizedAssetPath}`;
-	}
-
-	const baseUrl = new URL(import.meta.env.BASE_URL, window.location.origin);
-	return new URL(normalizedAssetPath, baseUrl).toString();
 };
 
 const createDiagnosticsTracker = (sessionId: string) => {
@@ -172,7 +152,7 @@ const createDiagnosticsTracker = (sessionId: string) => {
 			}
 		},
 		reset() {
-			if (typeof window !== 'undefined') {
+			if (window.wasmDenoiseDiag?.sessionId === sessionId) {
 				window.wasmDenoiseDiag = null;
 			}
 		},
@@ -208,27 +188,32 @@ const createWasmMicAudioProcessingPipeline = async ({
 	const destinationNode = audioContext.createMediaStreamDestination();
 	const worker = new VoiceFilterWasmWorker();
 	const controlChannel = new MessageChannel();
-	const sharedRingBuffers = transportMode === 'shared-array-buffer' ? createSharedRingBuffers() : undefined;
-	const moduleUrl = resolveVoiceFilterAssetUrl(DTLN_MODULE_PATH);
-	const wasmUrl = resolveVoiceFilterAssetUrl(DTLN_WASM_PATH);
 
 	let workletNode: AudioWorkletNode | undefined;
+	const stopFilter = () => {
+		inputGainNode.disconnect();
+		workletNode?.disconnect();
+		workletNode = undefined;
+		worker.onmessage = null;
+		worker.terminate();
+		diagnostics.reset();
+	};
+	const destroy = async () => {
+		for (const track of destinationNode.stream.getTracks()) track.stop();
+		sourceNode.disconnect();
+		stopFilter();
+		await audioContext.close();
+	};
 
-	const workerReadyPromise = new Promise<TWorkerReadyMessage>((resolve, reject) => {
+	let startupTimer: number | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		startupTimer = window.setTimeout(() => reject(new Error('Voice filter startup timed out')), STARTUP_TIMEOUT_MS);
+	});
+	const workerReady = new Promise<TWorkerReadyMessage>((resolve, reject) => {
 		worker.onmessage = (event: MessageEvent<TWorkerMessage>) => {
 			const message = event.data;
-
-			if (message.type === 'ready') {
-				resolve(message);
-				return;
-			}
-
-			if (message.type === 'stats') {
-				diagnostics.update(message.stats);
-				return;
-			}
-
-			reject(new Error(message.error));
+			if (message.type === 'ready') resolve(message);
+			if (message.type === 'error') reject(new Error(message.error));
 		};
 
 		worker.onerror = (event) => {
@@ -237,52 +222,40 @@ const createWasmMicAudioProcessingPipeline = async ({
 	});
 
 	try {
-		await audioContext.audioWorklet.addModule(voiceFilterWasmWorkletModuleUrl);
-
-		workletNode = new AudioWorkletNode(audioContext, WORKLET_NAME, {
-			numberOfInputs: 1,
-			numberOfOutputs: 1,
-			outputChannelCount: [1],
-			processorOptions: {
-				transportMode,
-				...(sharedRingBuffers ?? {}),
-			},
-		});
-
-		workletNode.port.postMessage(
-			{
-				type: 'attach-control-port',
-				port: controlChannel.port2,
-			},
-			[controlChannel.port2],
-		);
-
 		worker.postMessage(
 			{
-				type: 'init',
 				sessionId,
 				transportMode,
-				moduleUrl,
-				wasmUrl,
+				modelUrl: new URL(modelUrl, document.baseURI).href,
+				wasmUrl: new URL(wasmUrl, document.baseURI).href,
 				controlPort: controlChannel.port1,
-				...(sharedRingBuffers ?? {}),
 			},
 			[controlChannel.port1],
 		);
 
-		sourceNode.connect(inputGainNode);
-		inputGainNode.connect(workletNode);
-		workletNode.connect(destinationNode);
+		const [readyMessage] = await Promise.race([
+			timeout,
+			Promise.all([
+				workerReady,
+				audioContext.audioWorklet.addModule(voiceFilterWasmWorkletModuleUrl),
+				audioContext.resume(),
+			]),
+		]);
+		workletNode = new AudioWorkletNode(audioContext, WORKLET_NAME, {
+			channelCount: 1,
+			channelCountMode: 'explicit',
+			outputChannelCount: [1],
+			processorOptions: { transportMode, hop: readyMessage.framesPerBlock48Khz },
+		});
+		workletNode.port.postMessage(controlChannel.port2, [controlChannel.port2]);
 
-		if (audioContext.state !== 'running') {
-			await audioContext.resume();
-		}
-
-		const readyMessage = await workerReadyPromise;
-
-		if (readyMessage.framesPerBlock48Khz !== DTLN_BLOCK_SIZE_48_KHZ) {
-			throw new Error('Unexpected browser WASM voice filter block size');
-		}
+		// Preserve the published track and the input mute gate if inference fails mid-call.
+		const fallback = (error: Error) => {
+			if (!workletNode) return;
+			stopFilter();
+			inputGainNode.connect(destinationNode);
+			onError?.(error);
+		};
 
 		// Replace init-phase handlers with post-ready handlers so runtime
 		// errors are surfaced instead of silently swallowed by the settled promise.
@@ -295,24 +268,19 @@ const createWasmMicAudioProcessingPipeline = async ({
 			}
 
 			if (message.type === 'error') {
-				const error = new Error(message.error);
-				console.error('[wasm-denoise] Worker runtime error:', error);
-				onError?.(error);
+				fallback(new Error(message.error));
 			}
 		};
 
 		worker.onerror = (event) => {
-			const error = new Error(event.message || 'Browser WASM voice filter worker crashed');
-			console.error('[wasm-denoise] Worker crashed:', error);
-			onError?.(error);
+			fallback(new Error(event.message || 'Browser WASM voice filter worker crashed'));
 		};
 
 		workletNode.onprocessorerror = () => {
-			const error = new Error('Browser WASM voice filter worklet processor crashed');
-			console.error('[wasm-denoise] Worklet processor error:', error);
-			onError?.(error);
+			fallback(new Error('Browser WASM voice filter worklet processor crashed'));
 		};
 
+		sourceNode.connect(inputGainNode).connect(workletNode).connect(destinationNode);
 		const track = destinationNode.stream.getAudioTracks()[0];
 
 		if (!track) {
@@ -323,7 +291,7 @@ const createWasmMicAudioProcessingPipeline = async ({
 			sessionId,
 			sampleRate: 48_000,
 			channels: 1,
-			framesPerBuffer: DTLN_BLOCK_SIZE_48_KHZ,
+			framesPerBuffer: readyMessage.framesPerBlock48Khz,
 			stream: destinationNode.stream,
 			track,
 			backend: 'browser-wasm',
@@ -340,77 +308,13 @@ const createWasmMicAudioProcessingPipeline = async ({
 				// Short ramp avoids a click when audio resumes.
 				inputGainNode.gain.linearRampToValueAtTime(1, now + 0.015);
 			},
-			destroy: async () => {
-				diagnostics.reset();
-				track.stop();
-
-				try {
-					workletNode?.port.postMessage({
-						type: 'reset',
-					});
-				} catch {
-					// ignore
-				}
-
-				try {
-					sourceNode.disconnect();
-				} catch {
-					// ignore
-				}
-
-				try {
-					inputGainNode.disconnect();
-				} catch {
-					// ignore
-				}
-
-				try {
-					workletNode?.disconnect();
-				} catch {
-					// ignore
-				}
-
-				try {
-					destinationNode.disconnect();
-				} catch {
-					// ignore
-				}
-
-				worker.terminate();
-				await audioContext.close();
-			},
+			destroy,
 		};
 	} catch (error) {
-		diagnostics.reset();
-
-		try {
-			sourceNode.disconnect();
-		} catch {
-			// ignore
-		}
-
-		try {
-			inputGainNode.disconnect();
-		} catch {
-			// ignore
-		}
-
-		try {
-			workletNode?.disconnect();
-		} catch {
-			// ignore
-		}
-
-		try {
-			destinationNode.disconnect();
-		} catch {
-			// ignore
-		}
-
-		worker.terminate();
-		await audioContext.close();
-
+		await destroy();
 		throw error;
+	} finally {
+		window.clearTimeout(startupTimer);
 	}
 };
 
