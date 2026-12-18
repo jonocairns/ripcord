@@ -1,0 +1,11 @@
+Advanced noise suppression uses Ceva DPDFNet 8 HR at 48 kHz (Apache-2.0).
+Model: https://huggingface.co/Ceva-IP/DPDFNet/blob/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet8_48khz_hr.onnx
+SHA-256: 7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631
+The JSON state prefix contains the ONNX metadata arrays erb_norm_init (481 values)
+and spec_norm_init (96 values), concatenated in that order. The rest starts at zero.
+Streaming processing adapted for the browser from Ceva's Python implementation:
+https://github.com/ceva-ip/DPDFNet/tree/9bd9844a227bb6aa57e55588d8d0e961fcff1c46/package/src/dpdfnet
+See DPDFNet-LICENSE.txt.
+
+ONNX Runtime Web (MIT): https://github.com/microsoft/onnxruntime
+See onnxruntime-LICENSE.txt.
