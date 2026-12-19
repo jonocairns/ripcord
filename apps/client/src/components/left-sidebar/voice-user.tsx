@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { Tooltip } from '../ui/tooltip';
 import { UserPopover } from '../user-popover';
 import { useVolumeControl } from '../voice-provider/volume-control-context';
+import { MAX_VOICE_VOLUME } from '../voice-provider/volume-control-storage';
 import { useVoiceChannelNavigation } from './use-voice-channel-navigation';
 
 type TVoiceUserProps = {
@@ -81,7 +82,7 @@ const VoiceUser = memo(({ channelId, user }: TVoiceUserProps) => {
 								value={[volume]}
 								onValueChange={handleVolumeChange}
 								min={0}
-								max={100}
+								max={MAX_VOICE_VOLUME}
 								step={1}
 								className="flex-1 cursor-pointer"
 							/>
