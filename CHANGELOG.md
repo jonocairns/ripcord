@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.9.0](https://github.com/jonocairns/ripcord/compare/v2.8.0...v2.9.0) (2026-12-19)
+
+
+### Features
+
+* let listeners boost individual voices to 200% ([#452](https://github.com/jonocairns/ripcord/issues/452)) ([7edd371](https://github.com/jonocairns/ripcord/commit/7edd371e8dd29a5fd2f7332dd73cbaec7271cd69))
+* replace DTLN with DPDFNet 8 HR for advanced noise suppression ([#451](https://github.com/jonocairns/ripcord/issues/451)) ([bc20271](https://github.com/jonocairns/ripcord/commit/bc202710becbe192a20ab88e1c1ab182b868773d))
+
+
+### Bug Fixes
+
+* restore iOS sign-in across relaunches ([#449](https://github.com/jonocairns/ripcord/issues/449)) ([ec6dc7a](https://github.com/jonocairns/ripcord/commit/ec6dc7a2f30d27a8421770ef3898a29ff5a165ee))
+
 ## [2.8.0](https://github.com/jonocairns/ripcord/compare/v2.7.1...v2.8.0) (2026-12-11)
 
 
