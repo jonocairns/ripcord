@@ -10,6 +10,7 @@ type TVolumeSettingsUpdatedDetail = {
 };
 
 const MASTER_OUTPUT_VOLUME_KEY = 'master-output';
+const MAX_VOICE_VOLUME = 200;
 const OWN_MIC_VOLUME_KEY = 'own-mic';
 const VOLUME_SETTINGS_UPDATED_EVENT = 'sharkord:volume-settings-updated';
 
@@ -41,9 +42,13 @@ const getStoredVolume = (key: TVolumeKey): number => {
 	return loadVolumesFromStorage()[key] ?? 100;
 };
 
-// Volumes are stored as 0-100 percentages; playback APIs want 0-1.
+// HTML media elements accept 0-1. Only remote voices support additional gain.
 const toPlaybackVolume = (volume: number, masterOutputVolume: number): number => {
 	return Math.min(1, Math.max(0, (volume * masterOutputVolume) / 10000));
+};
+
+const toVoicePlaybackGain = (volume: number, masterOutputVolume: number): number => {
+	return (Math.min(MAX_VOICE_VOLUME, Math.max(0, volume)) / 100) * toPlaybackVolume(100, masterOutputVolume);
 };
 
 export type { TVolumeKey, TVolumeSettings, TVolumeSettingsUpdatedDetail };
@@ -52,8 +57,10 @@ export {
 	getStoredVolume,
 	loadVolumesFromStorage,
 	MASTER_OUTPUT_VOLUME_KEY,
+	MAX_VOICE_VOLUME,
 	OWN_MIC_VOLUME_KEY,
 	saveVolumesToStorage,
 	toPlaybackVolume,
+	toVoicePlaybackGain,
 	VOLUME_SETTINGS_UPDATED_EVENT,
 };

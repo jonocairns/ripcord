@@ -4,7 +4,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Slider } from '@/components/ui/slider';
 import { useVolumeControl } from '@/components/voice-provider/volume-control-context';
-import type { TVolumeKey } from '@/components/voice-provider/volume-control-storage';
+import { MAX_VOICE_VOLUME, type TVolumeKey } from '@/components/voice-provider/volume-control-storage';
 import { ControlButton } from './control-button';
 
 type TVolumeButtonProps = {
@@ -45,7 +45,7 @@ const VolumeButton = memo(({ volumeKey }: TVolumeButtonProps) => {
 						value={[volume]}
 						onValueChange={handleVolumeChange}
 						min={0}
-						max={100}
+						max={MAX_VOICE_VOLUME}
 						step={1}
 						className="flex-1 cursor-pointer"
 					/>

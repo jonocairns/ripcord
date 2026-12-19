@@ -1,7 +1,11 @@
 import { StreamKind } from '@sharkord/shared';
 import { useEffect, useMemo } from 'react';
 import { useVolumeControl } from '@/components/voice-provider/volume-control-context';
-import { MASTER_OUTPUT_VOLUME_KEY, toPlaybackVolume } from '@/components/voice-provider/volume-control-storage';
+import {
+	MASTER_OUTPUT_VOLUME_KEY,
+	toPlaybackVolume,
+	toVoicePlaybackGain,
+} from '@/components/voice-provider/volume-control-storage';
 import { useIsOwnUser } from '@/features/server/users/hooks';
 import { useVoice } from '@/features/server/voice/hooks';
 import { buildCombinedScreenShareStream } from '../screen-share-stream';
@@ -93,7 +97,7 @@ const useVoiceRefs = ({
 	const externalVolumeKey = pluginId && streamKey ? getExternalVolumeKey(pluginId, streamKey) : null;
 
 	const externalVolume = externalVolumeKey ? getVolume(externalVolumeKey) : 100;
-	const userPlaybackVolume = toPlaybackVolume(userVolume, masterOutputVolume);
+	const userPlaybackGain = toVoicePlaybackGain(userVolume, masterOutputVolume);
 	const screenSharePlaybackVolume = toPlaybackVolume(userScreenVolume, masterOutputVolume);
 	const externalPlaybackVolume = toPlaybackVolume(externalVolume, masterOutputVolume);
 
@@ -107,21 +111,6 @@ const useVoiceRefs = ({
 
 		videoRef.current.srcObject = videoStream;
 	}, [videoStream, videoRef]);
-
-	useEffect(() => {
-		if (!audioRef.current) return;
-
-		if (!audioStream) {
-			if (audioRef.current.srcObject) audioRef.current.srcObject = null;
-			return;
-		}
-
-		if (audioRef.current.srcObject !== audioStream) {
-			audioRef.current.srcObject = audioStream;
-		}
-
-		audioRef.current.volume = userPlaybackVolume;
-	}, [audioStream, audioRef, userPlaybackVolume]);
 
 	useEffect(() => {
 		if (!screenShareRef.current) return;
@@ -223,7 +212,8 @@ const useVoiceRefs = ({
 		// element so it is silenced on mount — an effect keyed on soundMuted alone
 		// won't re-run when a freshly-streamed element is created while deafened.
 		soundMuted: ownVoiceState.soundMuted,
-		hasAudioStream: !!audioStream,
+		audioStream,
+		userPlaybackGain,
 		hasVideoStream: !!videoStream,
 		hasScreenShareStream: !!screenShareStream,
 		hasScreenShareAudioStream: !!screenShareAudioStream,
